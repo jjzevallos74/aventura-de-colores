@@ -577,12 +577,35 @@ app.get('/api/org/estado', soloOrganizador, (req, res) => {
     participantes: db.participantes.map((p) => ({
       id: p.id, nombre: p.nombre, pais: p.pais, telefono: p.telefono, creado: p.creado, deseos: (p.deseos || []).length,
       avisado: !!db.sorteo.envios[p.id], conoce: conoce(p), genero: p.genero, generoAuto: !!p.generoAuto,
+      regalaA: db.sorteo.realizado ? db.sorteo.asignaciones[p.id] || null : null,
     })),
     total: n,
     esPar: n % 2 === 0,
     puedeSortear: !db.sorteo.realizado && n >= 2 && n % 2 === 0,
-    sorteo: { realizado: db.sorteo.realizado, fecha: db.sorteo.fecha }, // sin asignaciones
+    sorteo: { realizado: db.sorteo.realizado, fecha: db.sorteo.fecha },
   });
+});
+
+// El organizador cambia a quién le regala alguien. Se intercambia con quien le regalaba a esa persona:
+// A -> X y B -> Y  pasa a  A -> Y y B -> X (todos siguen dando y recibiendo un solo regalo).
+app.post('/api/org/asignar', soloOrganizador, (req, res) => {
+  if (!db.sorteo.realizado) return res.status(400).json({ error: 'El sorteo todavía no se hace.' });
+  const a = db.sorteo.asignaciones;
+  const A = req.body?.id, Y = req.body?.receptorId;
+  const nombre = (id) => (db.participantes.find((x) => x.id === id) || {}).nombre || '¿?';
+  if (!a[A] || !db.participantes.some((x) => x.id === Y)) return res.status(400).json({ error: 'Elige a alguien de la lista.' });
+  if (A === Y) return res.status(400).json({ error: 'Nadie puede regalarse a sí mismo.' });
+  const X = a[A];
+  if (X === Y) return res.json({ ok: true, cambio: null });
+  const B = Object.keys(a).find((k) => a[k] === Y);
+  if (!B) return res.status(400).json({ error: `${nombre(Y)} todavía no está en el sorteo.` });
+  if (B === X) return res.status(400).json({ error: `No se puede: ${nombre(X)} quedaría regalándose a sí mismo/a. Elige a otra persona.` });
+  if (excluidos(A, Y) || excluidos(B, X)) return res.status(400).json({ error: 'Ese cambio va contra una exclusión.' });
+  a[A] = Y; a[B] = X;
+  // Los chats de esas dos parejas ya no corresponden: se borran
+  db.mensajes = (db.mensajes || []).filter((m) => m.dador !== A && m.dador !== B);
+  guardar();
+  res.json({ ok: true, cambio: { [nombre(A)]: nombre(Y), [nombre(B)]: nombre(X) }, avisar: [A, B].filter((k) => db.participantes.find((x) => x.id === k)?.vio).map(nombre) });
 });
 
 app.post('/api/org/ajustes', soloOrganizador, (req, res) => {
